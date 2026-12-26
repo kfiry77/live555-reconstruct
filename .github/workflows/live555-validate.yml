@@ -1,0 +1,93 @@
+name: LIVE555 release validation
+run-name: "live555 ${{ inputs.attempt }} ${{ inputs.candidate }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      attempt:
+        required: true
+        type: string
+      candidate:
+        required: true
+        type: string
+      base:
+        required: false
+        type: string
+      workflow_sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Linux release validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Verify dispatch inputs
+        env:
+          ATTEMPT: ${{ inputs.attempt }}
+          CANDIDATE: ${{ inputs.candidate }}
+          BASE: ${{ inputs.base }}
+          PINNED_WORKFLOW: ${{ inputs.workflow_sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          RELEASE_REPO: ${{ vars.LIVE555_RELEASE_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          [[ "$ATTEMPT" =~ ^[0-9a-f]{32}$ ]]
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$BASE" || "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PINNED_WORKFLOW" =~ ^[0-9a-f]{40}$ && "$PINNED_WORKFLOW" == "$WORKFLOW_SHA" ]]
+          [[ "$RELEASE_REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Fetch exact source without checking it out
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          BASE: ${{ inputs.base }}
+          RELEASE_REPO: ${{ vars.LIVE555_RELEASE_REPOSITORY }}
+          RELEASE_READ_TOKEN: ${{ secrets.LIVE555_RELEASE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_READ_TOKEN"
+          repo="$RUNNER_TEMP/live555.git"
+          git init --bare "$repo"
+          credentials=$(printf 'x-access-token:%s' "$RELEASE_READ_TOKEN" | base64 -w0)
+          printf '::add-mask::%s\n' "$credentials"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $credentials" \
+          git --git-dir="$repo" fetch --no-tags --depth=1 \
+            "https://github.com/$RELEASE_REPO.git" "$CANDIDATE:refs/heads/candidate"
+          test "$(git --git-dir="$repo" rev-parse refs/heads/candidate)" = "$CANDIDATE"
+          if [[ -n "$BASE" ]]; then
+            parents=$(git --git-dir="$repo" cat-file commit "$CANDIDATE" |
+              awk '/^$/{header=1} !header && /^parent /{print $2}')
+            test "$parents" = "$BASE"
+          fi
+          chmod -R a+rX "$repo"
+      - name: Prepare isolated runner
+        run: |
+          set -euo pipefail
+          docker build --tag live555-validation validation
+          docker run --detach --name live555-validation --init --network none \
+            --read-only --cap-drop ALL --security-opt=no-new-privileges \
+            --pids-limit 256 --cpus 2 --memory 3g \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 \
+            --mount "type=bind,src=$RUNNER_TEMP/live555.git,dst=/input,readonly" \
+            live555-validation sleep infinity
+      - name: Build LIVE555
+        run: bash validation/run-step.sh build
+      - name: Smoke test RTSP on loopback
+        run: bash validation/run-step.sh smoke
+      - name: Remove isolated runner
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          if docker inspect --type container live555-validation >/dev/null 2>&1; then
+            docker rm -f live555-validation
+          fi
