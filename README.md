@@ -65,6 +65,10 @@ the linear history, the provenance, and the exact release count. The audit
 also reports years with no verified snapshots between the oldest and newest
 covered years; it cannot infer which other releases were made.
 
+The [daily upstream sync](https://github.com/kfiry77/live555/actions/workflows/live555-sync-upstream.yml)
+is maintained separately on the release repository's `import` branch. Its
+behavior is documented in the [daily upstream sync spec](openspec/specs/daily-upstream-sync/spec.md).
+
 ## Supervising validation
 
 The supervisor keeps its checkpoint and event log in `work/supervisor/`.

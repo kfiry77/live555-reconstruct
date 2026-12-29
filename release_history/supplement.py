@@ -5,9 +5,7 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from .inventory import InventoryError, cache_archive
-from .snapshot import extracted, fingerprint
-
-VERSION = re.compile(rb'(?m)^#define[ \t]+LIVEMEDIA_LIBRARY_VERSION_STRING[ \t]+"([^"]+)"')
+from .snapshot import extracted, fingerprint, verify_version
 
 
 def _https(url):
@@ -68,13 +66,7 @@ def combine(baseline, cache, candidates):
         entry = _candidate(cache, item)
         release = entry["date"]
         with extracted(cache, entry) as files:
-            header = files.get(b"liveMedia/include/liveMedia_version.hh")
-            match = (
-                VERSION.search(header.content.read_bytes())
-                if header is not None and not isinstance(header.content, bytes) else None
-            )
-            if not match or match.group(1) != release.encode("ascii"):
-                raise InventoryError(f"{entry['source']['url']}: upstream metadata does not match {release}")
+            verify_version(files, entry)
             existing = entries.get(release)
             if existing is None:
                 entries[release] = entry

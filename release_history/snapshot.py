@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 import tarfile
 import zlib
 from contextlib import contextmanager
@@ -9,6 +10,16 @@ from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
 from .inventory import InventoryError, sha256
+
+VERSION_HEADER = b"liveMedia/include/liveMedia_version.hh"
+VERSION = re.compile(rb'(?m)^#define[ \t]+LIVEMEDIA_LIBRARY_VERSION_STRING[ \t]+"([^"]+)"')
+
+
+def verify_version(files, entry):
+    header = files.get(VERSION_HEADER)
+    match = VERSION.search(header.content.read_bytes()) if header and isinstance(header.content, Path) else None
+    if not match or match.group(1) != entry["date"].encode("ascii"):
+        raise InventoryError(f"{entry['source']['url']}: upstream metadata does not match {entry['date']}")
 
 
 def _parts(path):
@@ -110,7 +121,7 @@ def extracted(cache, entry):
             files = _regular_files(root)
             files.update(links)
             yield files
-    except (tarfile.TarError, EOFError, zlib.error, OSError, InventoryError) as exc:
+    except (tarfile.TarError, EOFError, zlib.error, OSError, RecursionError, InventoryError) as exc:
         raise InventoryError(f"{entry['date']} ({source}): {exc}") from exc
 
 
